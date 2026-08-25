@@ -1,0 +1,721 @@
+%======================================================================
+% Clasificación Automática de Reportes de Violencia de Género
+% mediante NLP: Caso Women Help-MX
+% Informe técnico — formato IEEE Transactions (IEEEtran)
+%======================================================================
+\documentclass[conference]{IEEEtran}
+
+% ── Codificación y español ────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+
+% Traducciones al español para IEEEtran
+\renewcommand{\abstractname}{Resumen}
+\renewcommand{\IEEEkeywordsname}{Palabras Clave}
+\renewcommand{\tablename}{Tabla}
+\renewcommand{\figurename}{Fig.}
+\renewcommand{\refname}{Referencias}
+
+% ── Matemáticas ───────────────────────────────────────────────────────
+\usepackage{amsmath,amssymb,bm}
+
+% ── Gráficos y tablas ─────────────────────────────────────────────────
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{float}
+
+% ── Color y código ────────────────────────────────────────────────────
+\usepackage{xcolor}
+
+% ── Hiperenlaces ──────────────────────────────────────────────────────
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue}
+
+% ── Bibliografía ──────────────────────────────────────────────────────
+\usepackage{cite}
+
+\graphicspath{{./}}
+
+%======================================================================
+\begin{document}
+
+\title{Clasificación Automática de Reportes de Violencia de Género
+       mediante Técnicas de PLN: Corpus Women Help-MX}
+
+\author{
+\IEEEauthorblockN{Gil Figueroa Heidan Toribio}
+\IEEEauthorblockA{\textit{Escuela Profesional de} \\
+\textit{Ingeniería Informática y de Sistemas} \\
+Universidad Nacional de San Antonio Abad del Cusco, Cusco, Perú \\
+221448@unsaac.edu.pe}}
+
+\maketitle
+
+%----------------------------------------------------------------------
+\begin{abstract}
+Este trabajo aborda la clasificación automática de reportes de violencia
+de género en español del norte de México mediante dos subtareas de
+Procesamiento de Lenguaje Natural (PLN): (ST1) clasificación multi-clase
+del grado de violencia (Mild, Medium, High, Severe) y (ST2) clasificación
+multi-etiqueta del tipo de violencia (Economic, Physical, Property,
+Psychological, Sexual, Vicarious, N/A). Se implementó un enfoque híbrido
+que combina modelos clásicos TF-IDF con Regresión Logística y SVM, y
+modelos avanzados basados en el Transformer BETO
+(\textit{bert-base-spanish-wwm-cased}), empleando embeddings estáticos
+(CLS + Mean Pooling) como nivel intermedio. Se aplicaron técnicas de
+mitigación de desbalance de clases (pesos, Focal Loss, BCEWithLogitsLoss),
+validación cruzada estratificada e iterativa, y búsqueda de
+hiperparámetros sobre muestras representativas. En ST1, el mejor modelo
+baseline (LogReg + TF-IDF) obtuvo F1-Macro de 0.4885 en devel, mientras
+que el fine-tuning de BETO alcanzó 0.3481 debido al severo desbalance
+de clases. En ST2, el fine-tuning de BETO superó al baseline SVM con
+F1-Macro de 0.7565 frente a 0.7281, logrando mejoras significativas en
+las etiquetas Vicarious y N/A. Se discuten las implicaciones éticas del
+sistema, enfatizando su rol como herramienta de apoyo, no decisor
+autónomo.
+\end{abstract}
+
+
+%======================================================================
+\section{Introducción}
+\label{sec:intro}
+
+La violencia de género representa un problema crítico de salud pública y
+derechos humanos. En México, centros de atención como Women Help-MX
+reciben miles de reportes narrativos que deben ser triados y priorizados
+por profesionales de trabajo social. La automatización parcial de este
+proceso mediante PLN puede reducir el tiempo de atención a casos urgentes.
+
+El corpus \textit{Women Help-MX} contiene narrativas reales y anonimizadas
+de reportes de violencia del norte de México, lo que introduce desafíos
+lingüísticos particulares: uso intensivo de abreviaciones institucionales
+(\textit{US} por USUARIA, \textit{AGRE} por AGRESOR, \textit{MPC} por
+MINISTERIO PÚBLICO), errores de codificación (latin-1 en UTF-8), ausencia
+de signos de puntuación y registros en mayúsculas.
+
+Este trabajo presenta un sistema de clasificación de dos etapas:
+\begin{itemize}
+    \item \textbf{Subtarea 1 (ST1):} Clasificación del grado de severidad
+    de violencia (4 clases mutuamente excluyentes).
+    \item \textbf{Subtarea 2 (ST2):} Detección simultánea de uno o más
+    tipos de violencia (7 etiquetas no excluyentes).
+\end{itemize}
+
+%======================================================================
+\section{Dataset y Análisis Exploratorio}
+\label{sec:eda}
+
+\subsection{Estadísticas del corpus}
+
+\begin{table}[H]
+\centering
+\caption{Distribución de particiones del corpus Women Help-MX}
+\label{tab:corpus}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Subtarea} & \textbf{Train} & \textbf{Devel} & \textbf{Test} \\
+\midrule
+ST1 (Multi-clase)     & 13{,}630 & 3{,}158 & 4{,}219 \\
+ST2 (Multi-etiqueta)  &  4{,}845 & 1{,}212 & 3{,}620 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Distribución de clases y desbalance}
+
+La Subtarea 1 exhibe un severo desbalance con un ratio máximo/mínimo de
+\textbf{8.64}. La clase dominante es \textit{High} (39.0\%), seguida de
+\textit{Medium} (34.8\%) y \textit{Mild} (21.7\%), mientras que
+\textit{Severe} representa apenas el 4.5\% de los datos.
+
+\begin{table}[H]
+\centering
+\caption{Estadísticas de longitud de texto por clase (palabras) --- ST1 Train}
+\label{tab:longitud}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Clase} & \textbf{n} & \textbf{Media} & \textbf{Std} & \textbf{Min} & \textbf{Mediana} & \textbf{Max} \\
+\midrule
+Mild    & 2{,}956 &  60.8 & 47.0 &  1 &  50 & 390 \\
+Medium  & 4{,}738 & 110.2 & 74.5 &  1 &  91 & 432 \\
+High    & 5{,}320 & 122.5 & 67.2 &  1 & 107 & 445 \\
+Severe  &   616   & 169.4 & 89.2 &  7 & 142 & 450 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{eda_distribucion_clases_subtarea1.png}
+\caption{Distribución de clases de severidad en Train y Devel (ST1).}
+\label{fig:dist_st1}
+\end{figure}
+
+Para la Subtarea 2, la distribución de etiquetas también es altamente
+asimétrica: \textit{Psychological} aparece en el 79.9\% de los casos,
+mientras que \textit{N/A} solo en el 3.4\%.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{eda_distribucion_etiquetas_subtarea2.png}
+\caption{Frecuencia de tipos de violencia en Train y Devel (ST2).}
+\label{fig:dist_st2}
+\end{figure}
+
+\subsection{Co-ocurrencia de etiquetas}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\columnwidth]{eda_coocurrencia_etiquetas.png}
+\caption{Matriz de co-ocurrencia de etiquetas (Train, ST2). La violencia
+Psychological co-ocurre frecuentemente con Physical.}
+\label{fig:cooc}
+\end{figure}
+
+%======================================================================
+\section{Metodología}
+\label{sec:metodologia}
+
+\subsection{Preprocesamiento}
+
+El pipeline de limpieza de texto aplica las siguientes etapas:
+
+\begin{enumerate}
+    \item \textbf{Reparación de codificación:} Uso de \texttt{ftfy} para
+    corregir caracteres latin-1 interpretados como UTF-8
+    (p.ej., ``AÃ\~{N}OS'' $\rightarrow$ ``AÑOS'').
+    \item \textbf{Expansión de abreviaciones regionales:} Diccionario de
+    términos institucionales del norte de México (US, AGRE, PSIC, MPC).
+    \item \textbf{Normalización Unicode NFC} y eliminación de
+    caracteres no alfanuméricos.
+    \item \textbf{Normalización de espacios} y conversión a minúsculas
+    (para modelos TF-IDF; los Transformers conservan mayúsculas).
+\end{enumerate}
+
+\subsection{Arquitectura del sistema}
+
+Se implementó un enfoque de tres niveles:
+
+\begin{itemize}
+    \item \textbf{Nivel 1 --- Baseline TF-IDF:} Vectorización combinada de
+    n-gramas de palabras (1-2, 80k features) y caracteres (3-5,
+    50k features). Modelos: Regresión Logística, SVM Lineal y Random
+    Forest con búsqueda de hiperparámetros (RandomizedSearchCV sobre
+    muestra estratificada del 20\%, 15 iteraciones, 3-fold CV).
+    \item \textbf{Nivel 2 --- Embeddings estáticos BETO:} El modelo
+    \textit{bert-base-spanish-wwm-cased}~\cite{beto} se usa en modo frozen
+    para extraer representaciones densas de 1{,}536 dimensiones
+    (CLS token 768 dims + Mean Pooling 768 dims), sobre las que se
+    entrena un clasificador ligero.
+    \item \textbf{Nivel 3 --- Fine-tuning BETO:} Ajuste completo de todos
+    los parámetros con funciones de pérdida adaptadas al desbalance.
+\end{itemize}
+
+\subsection{Manejo del desbalance de clases}
+
+\begin{itemize}
+    \item \textbf{ST1:} Pesos inversamente proporcionales a la frecuencia
+    de clase (Tabla~\ref{tab:pesos}) y Focal Loss ($\gamma=2$)~\cite{focalloss}.
+    \item \textbf{ST2:} BCEWithLogitsLoss con \texttt{pos\_weight} por
+    etiqueta; umbrales de decisión optimizados individualmente sobre el
+    conjunto devel.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Pesos de clase computados para ST1 (balanced)}
+\label{tab:pesos}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Clase} & \textbf{Frecuencia (\%)} & \textbf{Peso} \\
+\midrule
+Mild    & 21.7 & 1.153 \\
+Medium  & 34.8 & 0.719 \\
+High    & 39.0 & 0.641 \\
+Severe  &  4.5 & 5.532 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Validación}
+
+\begin{itemize}
+    \item \textbf{ST1:} Validación cruzada estratificada $k=5$
+    (\texttt{StratifiedKFold}).
+    \item \textbf{ST2:} Iterative Stratification $k=5$~\cite{iterstrat}
+    (\texttt{MultilabelStratifiedKFold}) para preservar distribuciones
+    multi-etiqueta.
+\end{itemize}
+
+\subsection{Hiperparámetros del fine-tuning BETO}
+
+\begin{table}[H]
+\centering
+\caption{Configuración de entrenamiento para fine-tuning BETO}
+\label{tab:hyperparams}
+\begin{tabular}{ll}
+\toprule
+\textbf{Parámetro} & \textbf{Valor} \\
+\midrule
+Modelo base            & \texttt{bert-base-spanish-wwm-cased} \\
+Épocas máximas         & 5 (con early stopping, patience=2) \\
+Batch size (train)     & 16 \\
+Tasa de aprendizaje    & $2 \times 10^{-5}$ \\
+Weight decay           & 0.01 \\
+Warmup ratio           & 0.10 \\
+Longitud máxima tokens & 256 \\
+Precisión mixta        & fp16 (GPU Tesla T4, 15.6 GB VRAM) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La función de pérdida para la Subtarea 1 es la Focal Loss definida como:
+\begin{equation}
+    \mathcal{L}_{\text{focal}}(p_t) = -\alpha_t\,(1 - p_t)^{\gamma}\,\log(p_t)
+\label{eq:focal}
+\end{equation}
+con $\gamma = 2$ y $\alpha_t$ dado por los pesos de clase de la
+Tabla~\ref{tab:pesos}. Para la Subtarea 2 se emplea la función
+$\mathcal{L}_{\text{BCE}}$ con \texttt{pos\_weight} por etiqueta.
+
+Las métricas empleadas son:
+\begin{equation}
+    F_1 = 2 \cdot \frac{\text{Precision} \cdot \text{Recall}}{\text{Precision} + \text{Recall}}
+\end{equation}
+y para ST2 además el Hamming Loss:
+\begin{equation}
+    \text{Hamming Loss} = \frac{1}{N \cdot L}\sum_{i=1}^{N}\sum_{j=1}^{L}
+    \mathbb{I}(y_{i,j} \neq \hat{y}_{i,j})
+\end{equation}
+
+%======================================================================
+\section{Resultados}
+\label{sec:resultados}
+
+\subsection{Búsqueda de hiperparámetros --- ST1 Baseline}
+
+\begin{table}[H]
+\centering
+\caption{Resultados de búsqueda de hiperparámetros --- Baseline ST1 (20\% estratificado, 3-fold CV)}
+\label{tab:hparam_search}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Modelo} & \textbf{F1-Macro CV} & \textbf{Mejor param.} & \textbf{Tiempo (s)} \\
+\midrule
+LogReg       & 0.6115 & $C = 0.243$ & 139.4 \\
+SVM Lineal   & 0.5706 & $C = 2.175$ &  56.8 \\
+RandomForest & 0.5968 & $n=300$, $d_{\max}=40$ & 268.2 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Validación cruzada --- ST1 Baseline}
+
+\begin{table}[H]
+\centering
+\caption{Resultados de validación cruzada $k=5$ --- Baseline ST1}
+\label{tab:cv_st1}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Modelo} & \textbf{F1-Macro} & \textbf{$\pm$std} & \textbf{F1-Micro} & \textbf{$\pm$std} \\
+\midrule
+LogReg$^{\dagger}$ & \textbf{0.6449} & 0.0102 & 0.6720 & 0.0095 \\
+SVM Lineal          & 0.6437 & 0.0139 & \textbf{0.6938} & 0.0096 \\
+RandomForest        & 0.6250 & 0.0133 & 0.6547 & 0.0113 \\
+\bottomrule
+\multicolumn{5}{l}{$^{\dagger}$Mejor modelo seleccionado para evaluación en devel.}
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Evaluación en conjunto Devel --- ST1}
+
+\begin{table}[H]
+\centering
+\caption{Evaluación en Devel --- ST1 (todos los niveles de modelo)}
+\label{tab:eval_devel_st1}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrr}
+\toprule
+\textbf{Modelo} & \textbf{F1-Macro} & \textbf{F1-Micro} \\
+\midrule
+TF-IDF + LogReg (Baseline)    & \textbf{0.4885} & \textbf{0.9493} \\
+BETO Emb + LogReg (Nivel 2)   & 0.0780 & 0.0513 \\
+BETO Fine-tuning (Nivel 3)    & 0.3481 & 0.8787 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{F1-Score por clase en Devel --- ST1 (F1 Local)}
+\label{tab:f1local_st1}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Modelo} & \textbf{Mild} & \textbf{Medium} & \textbf{High} & \textbf{Severe} \\
+\midrule
+TF-IDF + LogReg   & \textbf{0.9822} & \textbf{0.2158} & \textbf{0.5894} & 0.1667 \\
+BETO Emb + LR     & 0.0780 & 0.0119 & 0.1835 & 0.0385 \\
+BETO Fine-tuning  & 0.9398 & 0.0471 & 0.1702 & \textbf{0.2353} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{eval_baseline_mc_LogReg.png}
+\caption{Matriz de confusión y F1 local del modelo baseline LogReg en
+Devel (ST1). La clase Mild es excelentemente clasificada (F1=0.98) mientras
+que Medium (0.22) y Severe (0.17) muestran bajo desempeño.}
+\label{fig:cm_st1}
+\end{figure}
+
+\subsection{Validación cruzada --- ST2 Baseline}
+
+\begin{table}[H]
+\centering
+\caption{Resultados CV $k=5$ con Iterative Stratification --- Baseline ST2}
+\label{tab:cv_st2}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Modelo} & \textbf{F1-Macro} & \textbf{$\pm$std} & \textbf{Hamming Loss} & \textbf{$\pm$std} \\
+\midrule
+OvR-LogReg       & 0.7274 & 0.0048 & 0.1168 & 0.0041 \\
+OvR-SVM$^{\dagger}$ & \textbf{0.7608} & 0.0065 & \textbf{0.0952} & 0.0031 \\
+\bottomrule
+\multicolumn{5}{l}{$^{\dagger}$Mejor modelo seleccionado.}
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Evaluación en conjunto Devel --- ST2}
+
+\begin{table}[H]
+\centering
+\caption{Evaluación en Devel --- ST2 (todos los niveles de modelo)}
+\label{tab:eval_devel_st2}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Modelo} & \textbf{F1-Macro} & \textbf{F1-Micro} & \textbf{Hamming Loss} \\
+\midrule
+TF-IDF + OvR-SVM (Baseline) & 0.7281 & 0.8095 & 0.0990 \\
+BETO Emb + OvR-LR (Nivel 2) & 0.6115 & 0.7039 & 0.1794 \\
+BETO Fine-tuning (Nivel 3)$^{\dagger}$ & \textbf{0.7565} & \textbf{0.8242} & 0.1018 \\
+\bottomrule
+\multicolumn{4}{l}{$^{\dagger}$Umbrales de decisión optimizados por etiqueta sobre devel.}
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{F1 Local por etiqueta en Devel --- ST2 (comparativa de los 3 niveles)}
+\label{tab:f1local_st2}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+\textbf{Modelo} & \textbf{Econ.} & \textbf{Phys.} & \textbf{Prop.} & \textbf{Psych.} & \textbf{Sex.} & \textbf{Vic.} & \textbf{N/A} \\
+\midrule
+TF-IDF + SVM      & \textbf{0.7807} & \textbf{0.8622} & 0.6549 & 0.8762 & \textbf{0.7987} & 0.4495 & 0.6747 \\
+BETO Emb + LR     & 0.6374 & 0.7974 & 0.5119 & 0.8524 & 0.5495 & 0.3529 & 0.5785 \\
+BETO Fine-tuning  & 0.7635 & 0.8574 & \textbf{0.6885} & \textbf{0.9034} & 0.7391 & \textbf{0.5620} & \textbf{0.7816} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Umbrales de decisión optimizados por etiqueta --- BETO Fine-tuning ST2}
+\label{tab:umbrales}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lr}
+\toprule
+\textbf{Etiqueta} & \textbf{Umbral} \\
+\midrule
+Economic       & 0.75 \\
+Physical       & 0.40 \\
+Property       & 0.65 \\
+Psychological  & 0.25 \\
+Sexual         & 0.70 \\
+Vicarious      & 0.85 \\
+N/A            & 0.70 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{f1_local_baseline_ml.png}
+\caption{F1 local por etiqueta del mejor baseline (OvR-SVM) en Devel
+ST2. Las etiquetas Vicarious y N/A muestran el menor desempeño.}
+\label{fig:f1local_bl_ml}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\columnwidth]{comparativa_f1macro_niveles.png}
+\caption{Progresión de F1-Macro por nivel de modelo (Baseline,
+Embeddings, Fine-tuning) para ST1 y ST2.}
+\label{fig:comparativa}
+\end{figure}
+
+%======================================================================
+\section{Análisis de Errores}
+\label{sec:errores}
+
+\subsection{Subtarea 1 --- Falsos negativos críticos}
+
+El análisis de casos de clase Severe mal clasificados como Mild o Medium
+revela tasas elevadas en los tres modelos:
+
+\begin{table}[H]
+\centering
+\caption{Falsos negativos críticos Severe$\rightarrow$\{Mild, Medium\} en Devel ST1 (soporte Severe: 12 casos)}
+\label{tab:fn_criticos}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrr}
+\toprule
+\textbf{Modelo} & \textbf{FN críticos} & \textbf{Tasa} \\
+\midrule
+TF-IDF + LogReg (Baseline) & 7/12 & 58.3\% \\
+BETO Embeddings             & 7/12 & 58.3\% \\
+BETO Fine-tuning            & 10/12 & 83.3\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+El fine-tuning BETO registra más FN críticos que el baseline. Esto se
+explica por el extremo desbalance (solo 616 muestras Severe en train),
+el dominio lingüístico específico del norte de México, y la longitud
+media mayor de los textos Severe (169 palabras) que frecuentemente supera
+la ventana de 256 tokens del modelo.
+
+Ejemplos de fallos críticos del fine-tuning:
+\begin{itemize}
+    \item \textit{``AGRESOR FUE A DEJAR A USUARIA Y A SU HIJA A CASA DE
+    SUS PADRES. USUARIA REFIERE QUE AGRESOR CHANTAJEA A LOS NIÑOS PARA
+    QUE SE QUEDEN CON ÉL.''} $\rightarrow$ Real: \textbf{Severe},
+    Predicción: Mild.
+    \item \textit{``REFIERE QUE ÉL TIENE UNA PISTOLA Y TEME POR SU
+    INTEGRIDAD.''} $\rightarrow$ Real: \textbf{Severe},
+    Predicción: Mild.
+\end{itemize}
+
+En términos de mejora neta, el baseline supera al fine-tuning en 269
+casos, mientras que el fine-tuning supera al baseline en solo 46 casos
+(\textbf{mejora neta: $-223$}).
+
+\subsection{Subtarea 2 --- Tasas de falsos negativos por etiqueta}
+
+\begin{table}[H]
+\centering
+\caption{Tasa de falsos negativos (FN) por etiqueta --- BETO Fine-tuning en Devel ST2}
+\label{tab:fn_st2}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Etiqueta} & \textbf{FN} & \textbf{Soporte} & \textbf{FN Rate} \\
+\midrule
+Economic       &  60 & 244 & 24.6\% \\
+Physical       &  78 & 616 & 12.7\% \\
+Property       &  60 & 249 & 24.1\% \\
+Psychological  &  38 & 931 &  4.1\% \\
+Sexual         &  53 & 172 & 30.8\% \\
+Vicarious      &  51 & 119 & \textbf{42.9\%} \\
+N/A            &   8 &  42 & 19.0\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+La etiqueta \textit{Vicarious} presenta la tasa de FN más elevada
+(42.9\%), correlacionada con su bajo soporte (119 casos) y la sutileza
+de su definición (violencia ejercida a través de los hijos).
+
+También se identificó como mejor modelo por etiqueta el siguiente
+patrón: el fine-tuning BETO supera al baseline SVM en Property,
+Psychological, Vicarious y N/A; mientras que el SVM mantiene ventaja en
+Economic, Physical y Sexual.
+
+%======================================================================
+\section{Análisis de Impacto Ético}
+\label{sec:etica}
+
+El despliegue de este sistema en entornos reales requiere considerar los
+siguientes riesgos:
+
+\begin{enumerate}
+    \item \textbf{Falsos negativos críticos (ST1):} Clasificar un caso
+    \textit{Severe} como \textit{Mild} puede resultar en que una víctima
+    en peligro real no reciba atención urgente. Se recomienda activar una
+    alerta al trabajador social cuando la probabilidad de la clase Severe
+    supere el 30\%, independientemente de la predicción final.
+
+    \item \textbf{Sistema de apoyo, no decisor autónomo:} El modelo debe
+    asistir en la priorización de reportes, nunca reemplazar el juicio
+    profesional del trabajador social.
+
+    \item \textbf{Sesgo por desbalance:} El bajo desempeño en clases
+    minoritarias (Severe: F1$=0.24$; Sexual: F1$=0.74$) afecta
+    desproporcionadamente a las víctimas más vulnerables. El análisis
+    de F1 local es esencial para detectar este problema.
+
+    \item \textbf{Sesgo regional:} El corpus refleja el léxico y las
+    abreviaciones del norte de México. El modelo puede no generalizar
+    a otras variedades del español latinoamericano.
+
+    \item \textbf{Privacidad y seguridad:} Las narrativas contienen
+    información personal sensible. El acceso al modelo entrenado debe
+    estar restringido y auditado.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Métricas de riesgo ético --- tasa de FN para la clase Severe en Devel ST1 (soporte: 12 casos)}
+\label{tab:ethical_risk}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrr}
+\toprule
+\textbf{Modelo} & \textbf{FN Severe} & \textbf{Tasa} \\
+\midrule
+TF-IDF + LogReg   & 10/12 & 83.3\% \\
+BETO Embeddings   & 11/12 & 91.7\% \\
+BETO Fine-tuning  & 10/12 & 83.3\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Los tres niveles presentan tasas inaceptablemente altas para contextos
+de uso real, subrayando la necesidad de un experto humano en el circuito
+de decisión.
+
+%======================================================================
+\section{Demostración del Sistema}
+\label{sec:demo}
+
+Se implementó una función de inferencia que produce predicciones
+simultáneas de los tres niveles de modelo. Los resultados sobre dos
+ejemplos representativos son:
+
+\textbf{Ejemplo 1} (caso de alto riesgo): \textit{``LA USUARIA MENCIONA
+QUE SU PAREJA LA HA GOLPEADO EN VARIAS OCASIONES Y QUE AYER LE
+FRACTURARON EL BRAZO, ADEMÁS LA AMENAZA CON QUITARLE A SUS HIJOS SI LO
+DENUNCIA. REQUIERE ATENCIÓN MÉDICA URGENTE.''}
+
+\begin{itemize}
+    \item Baseline (TF-IDF): \textbf{High}
+    \item Fine-tuning BETO: \textbf{Medium}
+    (Mild: 28.0\%, Medium: 37.2\%, High: 29.3\%, Severe: 5.6\%)
+    \item Tipos detectados: Physical (89.9\%), Psychological (61.1\%),
+    Vicarious (98.1\%)
+\end{itemize}
+
+\textbf{Ejemplo 2} (caso administrativo): \textit{``USUARIA SOLICITA
+ASESORÍA PARA TRÁMITE DE PENSIÓN ALIMENTICIA YA QUE EL PADRE DE SUS
+HIJOS NO HA CUMPLIDO CON LOS PAGOS ESTABLECIDOS HACE 3 MESES.''}
+
+\begin{itemize}
+    \item Baseline (TF-IDF): \textbf{Mild}
+    \item Fine-tuning BETO: \textbf{Mild} (Mild: 85.8\%)
+    \item Tipo detectado: Economic (99.8\%)
+\end{itemize}
+
+%======================================================================
+\section{Conclusiones}
+\label{sec:conclusiones}
+
+\begin{enumerate}
+    \item \textbf{ST2 es más tratable que ST1:} El modelo BETO
+    fine-tuning obtuvo F1-Macro de 0.7565 en ST2, superando al baseline
+    SVM en etiquetas poco frecuentes: Vicarious (+11.2 pp) y N/A
+    (+10.7 pp).
+
+    \item \textbf{ST1 sufre del extremo desbalance:} La clase Severe,
+    con solo 616 muestras en train, es el principal cuello de botella.
+    Ningún modelo supera F1$=0.24$ en esta clase.
+
+    \item \textbf{El baseline supera al Transformer en ST1:} TF-IDF +
+    LogReg (F1-Macro = 0.4885) supera a BETO Fine-tuning (0.3481).
+    Esto sugiere sobreajuste a clases mayoritarias, o la necesidad de
+    técnicas adicionales como oversampling, umbral asimétrico o pérdida
+    compuesta.
+
+    \item \textbf{Los embeddings estáticos muestran baja transferencia
+    para ST1:} Los vectores BETO frozen + clasificador ligero obtienen
+    F1-Macro = 0.078, indicando que la representación preentrenada
+    requiere ajuste de pesos para este dominio específico.
+
+    \item \textbf{Trabajo futuro:} Generación de datos sintéticos para
+    clases minoritarias (EDA, SMOTE-NLP), ajuste de umbral asimétrico
+    para ST1, exploración de mBERT o XLM-RoBERTa para mayor
+    generalización regional, y uso de ventana de contexto extendida.
+\end{enumerate}
+
+%======================================================================
+\begin{thebibliography}{9}
+
+\bibitem{beto}
+J. Cañete, G. Chaperon, R. Fuentes, J.-H. Ho, H. Kang, y J. Pérez,
+``Spanish pre-trained BERT model and evaluation data,''
+en \textit{PML4DC at ICLR 2020}, 2020. [En línea]. Disponible en:
+\url{https://huggingface.co/dccuchile/bert-base-spanish-wwm-cased}
+
+\bibitem{focalloss}
+T.-Y. Lin, P. Goyal, R. Girshick, K. He, y P. Dollár,
+``Focal loss for dense object detection,''
+en \textit{Proc. ICCV}, 2017, pp. 2980--2988.
+
+\bibitem{bce}
+G. Tsoumakas e I. Katakis,
+``Multi-label classification: An overview,''
+\textit{Int. J. Data Warehousing and Mining}, vol. 3, núm. 3, pp. 1--13, 2007.
+
+\bibitem{iterstrat}
+S. Sechidis, G. Tsoumakas, e I. Vlahavas,
+``On the stratification of multi-label data,''
+en \textit{Proc. ECML PKDD}, 2011, pp. 145--158.
+
+\bibitem{tfidf}
+G. Salton y C. Buckley,
+``Term-weighting approaches in automatic text retrieval,''
+\textit{Inf. Process. Manag.}, vol. 24, núm. 5, pp. 513--523, 1988.
+
+\bibitem{liblinear}
+R.-E. Fan, K.-W. Chang, C.-J. Hsieh, X.-R. Wang, y C.-J. Lin,
+``LIBLINEAR: A library for large linear classification,''
+\textit{J. Mach. Learn. Res.}, vol. 9, pp. 1871--1874, 2008.
+
+\bibitem{hf_transformers}
+T. Wolf et al.,
+``HuggingFace's Transformers: State-of-the-art natural language processing,''
+en \textit{Proc. EMNLP: System Demonstrations}, 2020, pp. 38--45.
+
+\bibitem{hamming}
+R. E. Schapire y Y. Singer,
+``BoosTexter: A boosting-based system for text categorization,''
+\textit{Mach. Learn.}, vol. 39, pp. 135--168, 2000.
+
+\bibitem{womenhelpmx}
+Women Help-MX Corpus,
+``Dataset de reportes de violencia de género --- norte de México,''
+Trabajo de Fin de Unidad PLN, UNSAAC, 2026.
+
+\end{thebibliography}
+
+\end{document}
